@@ -99,9 +99,18 @@ EXCLUDED_SKUS = frozenset({
 
 
 def _extract_default_qty(stock_levels: list[dict[str, Any]]) -> int:
-    """Sum StockLevel for the Default location (StockLocationId zero
+    """Sum Available for the Default location (StockLocationId zero
     UUID). Handles both the nested {Location:{StockLocationId}} and
     the flat {StockLocationId} shapes.
+
+    Available (StockLevel minus InOrders) is the customer-facing
+    sellable count, not the raw physical StockLevel — see
+    LINNWORKS_REFERENCE.md §5. They coincide for a regular item with
+    no open orders, which is why this distinction went unnoticed for
+    a long time. Composite parents have no physical count of their
+    own; Linnworks pre-computes Available from child stock and leaves
+    it on this same field, so no composite-specific branch is needed
+    here as long as Available is what gets read.
     """
     total = 0
     for entry in stock_levels or []:
@@ -112,7 +121,7 @@ def _extract_default_qty(stock_levels: list[dict[str, Any]]) -> int:
             loc_id = entry.get("StockLocationId")
         if loc_id == DEFAULT_LINNWORKS_LOCATION_ID:
             try:
-                total += int(entry.get("StockLevel") or 0)
+                total += int(entry.get("Available") or 0)
             except (TypeError, ValueError):
                 pass
     return total
@@ -121,7 +130,7 @@ def _extract_default_qty(stock_levels: list[dict[str, Any]]) -> int:
 def _fetch_lw_page(page_number: int) -> list[dict[str, Any]]:
     body = {
         "keyword": "",
-        "loadCompositeParents": False,
+        "loadCompositeParents": True,
         "loadVariationParents": False,
         "entriesPerPage": LW_ENTRIES_PER_PAGE,
         "pageNumber": page_number,

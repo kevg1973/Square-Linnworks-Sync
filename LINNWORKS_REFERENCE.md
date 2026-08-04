@@ -384,6 +384,25 @@ Returns an array, one row per stock location:
 ]
 ```
 
+**`StockLevel` vs `Available` — not the same field.** `StockLevel` is
+the raw physical count; `Available` is `StockLevel` minus `InOrders`
+(stock already allocated to open-but-undispatched orders). For a
+regular item with no open orders they're equal, which is why the
+distinction is easy to miss — but any customer-facing sync (Square,
+a storefront, anywhere someone might try to buy the item) should
+always read `Available`, not `StockLevel`. This applies to
+`StockLevels[]` on `Stock/GetStockItemsFull` too, not just this
+endpoint — same field names, same distinction.
+
+**Composite parents.** A composite/kit parent has no physical stock
+of its own — Linnworks pre-computes its sellable quantity from child
+item stock and populates it on this same `Available` field (with
+`StockLevel` on the parent's own row not meaningful). As long as the
+sync reads `Available`, composite parents need no special-case
+handling — they behave like any other item at this layer. (They do
+need `loadCompositeParents: true` on `Stock/GetStockItemsFull` /
+`GetStockItems` to be returned at all — see above.)
+
 ### `Stock/GetStockLevel_Bulk` — per-location stock for many items
 
 ```json

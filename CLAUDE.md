@@ -63,6 +63,20 @@ observe-mode runs (`schedule:` block commented out).
 - `--write` flag, `--limit N`, audit log to `sq_lw_sync_log`.
 - Railway cron always invokes with `--write`. GitHub `workflow_dispatch`
   defaults to observe, kept for ad-hoc dry runs and staged rollouts.
+- **Composite parents are included** (`loadCompositeParents: true` on
+  the `Stock/GetStockItemsFull` request). They were silently excluded
+  before this fix — Linnworks drops them from the response entirely
+  when that flag is `false`, so they never reached any of the sync's
+  own filters. No composite-specific branching was needed once the
+  flag flipped: Linnworks pre-computes a composite's sellable quantity
+  onto the same `Available` field a regular item uses.
+- **Stock reads `Available`, not `StockLevel`** (`_extract_default_qty`).
+  `Available` is `StockLevel` minus `InOrders` — the customer-facing
+  sellable count. This is a general-purpose fix, not composite-specific:
+  it affects every item with unshipped open orders, where the two
+  fields diverge (`StockLevel` over-reports what's actually sellable).
+  For an item with no open orders the two are equal, which is why the
+  old `StockLevel` read went unnoticed for a long time.
 
 ### Order-pull tool — ✅ LIVE (Railway, every 5 min)
 
