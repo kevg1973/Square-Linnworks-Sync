@@ -61,7 +61,8 @@ observe-mode runs (`schedule:` block commented out).
   `inventory/changes/batch-create` as `PHYSICAL_COUNT` against
   `L74KSP08AJ2GH`.
 - `--write` flag, `--limit N`, audit log to `sq_lw_sync_log`.
-- Railway cron always invokes with `--write`. GitHub `workflow_dispatch`
+- Railway cron normally invokes with `--write` (temporarily observe
+  for the barcode backfill rollout — see below). GitHub `workflow_dispatch`
   defaults to observe, kept for ad-hoc dry runs and staged rollouts.
 - **Composite parents are included** (`loadCompositeParents: true` on
   the `Stock/GetStockItemsFull` request). They were silently excluded
@@ -70,6 +71,20 @@ observe-mode runs (`schedule:` block commented out).
   own filters. No composite-specific branching was needed once the
   flag flipped: Linnworks pre-computes a composite's sellable quantity
   onto the same `Available` field a regular item uses.
+- **Barcode is part of reconciliation** (Linnworks `BarcodeNumber` →
+  Square `item_variation_data.upc`, the "GTIN" field). Linnworks is the
+  source of truth: `_walk_square_catalog` captures `current_upc`,
+  `_classify` routes any barcode difference to UPDATE (`reason` includes
+  `barcode`; the PLAN prints a per-reason UPDATE count). An empty
+  Linnworks barcode **clears** Square's — done by omitting `upc` from the
+  upsert, since Square's catalog upsert is full-replacement (absent field
+  = intentional clear). Previously barcodes were only sent on CREATE or
+  on a name/price UPDATE, so barcodes added to Linnworks later never
+  reached Square (e.g. EM-500-SOLID).
+- **One-time backfill**: the first run after the barcode change shows
+  a large UPDATE wave (~4k expected, reason `barcode`). Roll out
+  observe-first: `railway.sync.json` ships **without** `--write` for
+  that deploy; review the Railway log, then restore `--write`.
 - **Stock reads `Available`, not `StockLevel`** (`_extract_default_qty`).
   `Available` is `StockLevel` minus `InOrders` — the customer-facing
   sellable count. This is a general-purpose fix, not composite-specific:

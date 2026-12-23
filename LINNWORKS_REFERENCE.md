@@ -307,13 +307,35 @@ Returns just `(StockItemId, ItemNumber, ItemTitle)`. Use when you need to walk t
 
 Same body shape as `GetStockItems`, plus `dataRequirements` controls which sub-objects come back:
 
-| `dataRequirements` value | Includes |
-|---|---|
-| `1` | Stock levels (per location) |
-| `2` | Pricing (sales channel prices) |
-| `4` | Suppliers |
-| `8` | Tracking |
-| `16` | Images |
+`dataRequirements` is an array of the `StockInformation` enum — **a plain
+ordinal enum, not bit flags**. (An earlier version of this table listed
+`1/2/4/8/16` with `2` = Pricing; that was wrong.) The official spec
+(<https://apidocs.linnworks.net/reference/getstockitemsfull>) lists the
+members by name, in this order:
+
+| Value | Name | Includes |
+|---|---|---|
+| `0` | `StockLevels` | Per-location stock (`StockLevels[]`: `StockLevel`, `InOrders`, `Available`, …) |
+| `1` | `Pricing` | Sales-channel prices |
+| `2` | `Supplier` | Supplier records |
+| `3` | `ShippingInformation` | Weight / dimensions / packaging |
+| `4` | `ChannelTitle` | Per-channel titles |
+| `5` | `ChannelDescription` | Per-channel descriptions |
+| `6` | `ChannelPrice` | Per-channel prices |
+| `7` | `ExtendedProperties` | Extended properties |
+| `8` | `Images` | Images |
+
+The spec types the items as **string** enum names (`"StockLevels"`,
+`"Pricing"`, …) and gives no integers. The integer column is the
+member's declaration order (standard .NET enum serialisation, which
+accepts either form). Production sends `[0, 1, 2]` from
+`_fetch_lw_page` (= StockLevels + Pricing + Supplier), and per-location
+`StockLevels` arrive populated, which matches `0` = StockLevels. If in
+doubt, send the string names — those are what the spec documents.
+
+Core item fields (`ItemNumber`, `ItemTitle`, `BarcodeNumber`,
+`RetailPrice`, `CategoryName`, `StockItemId`, …) are top-level on
+`StockItemFull` and are **not** gated by any `dataRequirements` member.
 
 Pagination terminates by either:
 
@@ -329,7 +351,7 @@ last_page_was_partial = False
 while True:
     try:
         resp = call("Stock/GetStockItemsFull", json_body={
-            "entriesPerPage": 200, "pageNumber": page, "dataRequirements": [1, 2],
+            "entriesPerPage": 200, "pageNumber": page, "dataRequirements": [0, 1],  # StockLevels, Pricing
             "loadCompositeParents": False, "loadVariationParents": False,
             "keyword": "", "searchTypes": [],
         })
@@ -353,7 +375,7 @@ Use when you have specific `StockItemId` UUIDs and want full records:
   "request": {
     "KeysType": "StockItemId",
     "Keys": ["<linnworks_item_uuid_1>", "<linnworks_item_uuid_2>"],
-    "DataRequirements": [1, 2],
+    "DataRequirements": [0, 1],
     "LoadCompositeParents": false,
     "LoadVariationParents": false
   }
@@ -437,6 +459,27 @@ Documented but not load-bearing in most integrations. Probe the body shape; some
 ### `IsVariationParent` — exclude when listing stock
 
 Variation parents are not real stock items; only their children carry stock. When walking the catalog for sync purposes, filter out items with `IsVariationParent = true`. Otherwise you'll try to push stock to a virtual parent SKU and confuse Linnworks.
+
+### `BarcodeNumber` — the item's barcode (EAN/UPC)
+
+- Top-level string on the `StockItemFull` record (`Stock/GetStockItemsFull`),
+  always present as a key regardless of `dataRequirements`; empty/`null`
+  when the item has no barcode. Distinct from `SupplierBarcode` on the
+  supplier sub-object.
+- Stored as text, so leading zeros survive (`090125219463`) — never cast
+  to int.
+- No format validation on the Linnworks side: values can be any length
+  or contain non-digits.
+- The Square sync treats it as source of truth for Square's
+  `item_variation_data.upc` (the "GTIN" field in Square's UI): both sides
+  are normalised `(x or "").strip() or None` and compared in
+  `_classify`; any difference → UPDATE. An empty Linnworks barcode
+  clears Square's by **omitting** `upc` from the upsert — Square's
+  catalog upsert is full-replacement, so an absent field is an
+  intentional clear. Square documents `upc` as "should be" 12–14 digits,
+  enforced only in its Dashboard/POS apps, not by the API; non-compliant
+  values are accepted via API but become uneditable in the Dashboard.
+- `searchTypes: [2]` (Barcode) on `GetStockItems*` searches by this field.
 
 ### `IsNotTrackable` — unreliable
 

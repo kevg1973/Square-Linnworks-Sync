@@ -98,6 +98,18 @@ EXCLUDED_SKUS = frozenset({
 # ---------- Linnworks pull ----------
 
 
+def _normalise_barcode(value: Any) -> Optional[str]:
+    """Single normalisation for barcodes on both sides of the
+    comparison (Linnworks BarcodeNumber, Square variation upc):
+    stripped string, or None when absent/blank. Keeps _classify's
+    barcode_diff apples-to-apples — "" vs None vs "  " never count as
+    a difference.
+    """
+    if value is None:
+        return None
+    return str(value).strip() or None
+
+
 def _extract_default_qty(stock_levels: list[dict[str, Any]]) -> int:
     """Sum Available for the Default location (StockLocationId zero
     UUID). Handles both the nested {Location:{StockLocationId}} and
@@ -216,7 +228,7 @@ def _pull_linnworks_items() -> list[dict[str, Any]]:
                 continue
             price_pence = int(round(price * 100))
 
-            barcode = (it.get("BarcodeNumber") or "").strip() or None
+            barcode = _normalise_barcode(it.get("BarcodeNumber"))
             qty = _extract_default_qty(it.get("StockLevels") or [])
             # Linnworks StockItemId — feeds sq_sku_map.linnworks_item_id
             # (uuid column). Trusted as-is; if missing, store None
@@ -273,8 +285,11 @@ def _walk_square_catalog() -> tuple[dict[str, dict[str, Any]], int]:
     """Returns (square_sku_map, duplicate_sku_count).
 
     square_sku_map: dict[sku, {item_id, item_version, variation_id,
-    variation_version, current_name, current_price_pence, current_qty}]
+    variation_version, current_name, current_price_pence, current_upc,
+    current_qty}]
     where current_qty starts as None (filled in by inventory pre-fetch).
+    current_upc is normalised with _normalise_barcode so it compares
+    like-for-like against the Linnworks-side barcode.
     """
     square_map: dict[str, dict[str, Any]] = {}
     duplicate_skus = 0
@@ -321,6 +336,7 @@ def _walk_square_catalog() -> tuple[dict[str, dict[str, Any]], int]:
                     "variation_version": var.get("version"),
                     "current_name": item_data.get("name") or "",
                     "current_price_pence": price_pence,
+                    "current_upc": _normalise_barcode(var_data.get("upc")),
                     "current_qty": None,  # filled in by inventory fetch
                 }
 
@@ -413,12 +429,20 @@ def _classify(
             continue
         name_diff = (existing["current_name"] or "") != (it["name"] or "")
         price_diff = (existing["current_price_pence"] or 0) != (it["price_pence"] or 0)
-        if name_diff or price_diff:
+        # Linnworks is the source of truth for barcodes: a Linnworks
+        # barcode Square lacks, a different one, or a Square barcode
+        # Linnworks no longer has (clear) all route to UPDATE.
+        barcode_diff = existing.get("current_upc") != it.get("barcode")
+        if name_diff or price_diff or barcode_diff:
             entry = dict(it)
             entry["_existing"] = existing
-            entry["_reason"] = (
-                ("name " if name_diff else "") + ("price" if price_diff else "")
-            ).strip()
+            entry["_reason"] = " ".join(
+                label for label, diff in (
+                    ("name", name_diff),
+                    ("price", price_diff),
+                    ("barcode", barcode_diff),
+                ) if diff
+            )
             updates.append(entry)
             continue
         if (existing.get("current_qty") or 0) != (it["qty"] or 0):
@@ -450,6 +474,12 @@ def _build_variation_data(it: dict[str, Any]) -> dict[str, Any]:
         "price_money": {"amount": int(it["price_pence"]), "currency": "GBP"},
         "track_inventory": True,
     }
+    # Barcode: present → send it; absent → OMIT upc. Omission is the
+    # documented clear: catalog/batch-upsert uses full-replacement
+    # semantics ("any field absent from the request is interpreted as
+    # an intentional clear" — Square Catalog API reference). Sending
+    # upc="" or null is undocumented, so we don't. On an UPDATE this
+    # clears Square's GTIN to match an empty Linnworks barcode.
     if it.get("barcode"):
         var_data["upc"] = it["barcode"]
     return var_data
@@ -851,6 +881,11 @@ def _print_preview(label: str, items: list[dict[str, Any]]) -> None:
         extra = ""
         if reason:
             extra = f"  reason=[{reason}]"
+            if "barcode" in reason:
+                extra += (
+                    f"  upc {existing.get('current_upc')!r}"
+                    f" → {it.get('barcode')!r}"
+                )
         elif existing:
             extra = (
                 f"  current_qty={existing.get('current_qty')}"
@@ -935,6 +970,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Would UPDATE:    {updated_count}")
     print(f"Would STOCK_ONLY:{stock_only_count}")
     print(f"Would NO_OP:     {no_op_count}")
+    if updates:
+        reason_counts: dict[str, int] = {}
+        for it in updates:
+            reason_counts[it["_reason"]] = reason_counts.get(it["_reason"], 0) + 1
+        print("UPDATE reasons:")
+        for reason, n in sorted(reason_counts.items(), key=lambda kv: -kv[1]):
+            print(f"    {reason:<24} {n}")
 
     _print_preview("CREATE", creates)
     _print_preview("UPDATE", updates)
