@@ -61,8 +61,7 @@ observe-mode runs (`schedule:` block commented out).
   `inventory/changes/batch-create` as `PHYSICAL_COUNT` against
   `L74KSP08AJ2GH`.
 - `--write` flag, `--limit N`, audit log to `sq_lw_sync_log`.
-- Railway cron normally invokes with `--write` (temporarily observe
-  for the barcode backfill rollout — see below). GitHub `workflow_dispatch`
+- Railway cron always invokes with `--write`. GitHub `workflow_dispatch`
   defaults to observe, kept for ad-hoc dry runs and staged rollouts.
 - **Composite parents are included** (`loadCompositeParents: true` on
   the `Stock/GetStockItemsFull` request). They were silently excluded
@@ -81,10 +80,13 @@ observe-mode runs (`schedule:` block commented out).
   = intentional clear). Previously barcodes were only sent on CREATE or
   on a name/price UPDATE, so barcodes added to Linnworks later never
   reached Square (e.g. EM-500-SOLID).
-- **One-time backfill**: the first run after the barcode change shows
-  a large UPDATE wave (~4k expected, reason `barcode`). Roll out
-  observe-first: `railway.sync.json` ships **without** `--write` for
-  that deploy; review the Railway log, then restore `--write`.
+- **Barcode backfill (one-time, live)**: rolled out observe-first
+  (`19ca3b4`), then switched back to `--write` (`b07c3b8`). The first
+  write-mode tick after that deploy runs the one-time ~4k UPDATE
+  backfill (reason `barcode`) as part of its normal run. After that,
+  barcode UPDATEs should be near zero per run. A SKU that keeps showing
+  under `barcode` in the PLAN's `UPDATE reasons:` block is one whose
+  stored `upc` Square normalises differently from Linnworks.
 - **Stock reads `Available`, not `StockLevel`** (`_extract_default_qty`).
   `Available` is `StockLevel` minus `InOrders` — the customer-facing
   sellable count. This is a general-purpose fix, not composite-specific:
