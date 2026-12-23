@@ -4,7 +4,7 @@
     "builder": "DOCKERFILE"
   },
   "deploy": {
-    "startCommand": "python -m tools.sync_linnworks_to_square",
+    "startCommand": "python -m tools.sync_linnworks_to_square --write",
     "cronSchedule": "*/30 * * * *",
     "restartPolicyType": "NEVER"
   }
